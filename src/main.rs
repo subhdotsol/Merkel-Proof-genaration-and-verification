@@ -1,4 +1,5 @@
 use sha2::{Digest, Sha256};
+use std::cmp::min;
 use std::fmt::{Debug, Display};
 
 #[derive(Debug, Clone)]
@@ -31,45 +32,43 @@ impl MerkleNode {
 #[derive(Debug)]
 struct MerkleTree {
     root: Option<Box<MerkleNode>>,
+    leaves: Vec<String>, // store hashed leaves
 }
 
 impl MerkleTree {
     fn new() -> Self {
-        MerkleTree { root: None }
+        MerkleTree {
+            root: None,
+            leaves: vec![],
+        }
     }
 
-    // Build the entire Merkle Tree
     fn build<T: AsRef<[u8]> + Clone + Display + Debug>(&mut self, data: Vec<T>) {
         if data.is_empty() {
             println!("No data provided.");
             return;
         }
 
-        // 1. Hash all leaves
-        let mut nodes: Vec<MerkleNode> =
-            data.into_iter().map(|d| MerkleNode::new(hash(d))).collect();
+        // Hash leaves
+        self.leaves = data.into_iter().map(|d| hash(d)).collect();
 
-        // 2. If odd number of leaves → duplicate last
+        let mut nodes: Vec<MerkleNode> = self.leaves.iter().cloned().map(MerkleNode::new).collect();
+
         if nodes.len() % 2 != 0 {
             nodes.push(nodes[nodes.len() - 1].clone());
         }
 
-        // 3. Keep building levels until single node remains
         while nodes.len() > 1 {
-            let mut next_level: Vec<MerkleNode> = vec![];
+            let mut next_level = vec![];
 
             let mut i = 0;
             while i < nodes.len() {
                 let left = nodes[i].clone();
                 let right = nodes[i + 1].clone();
-
-                let parent = MerkleNode::new_parent(left, right);
-                next_level.push(parent);
-
+                next_level.push(MerkleNode::new_parent(left, right));
                 i += 2;
             }
 
-            // If level is odd again, duplicate last
             if next_level.len() % 2 != 0 && next_level.len() > 1 {
                 next_level.push(next_level[next_level.len() - 1].clone());
             }
@@ -77,29 +76,29 @@ impl MerkleTree {
             nodes = next_level;
         }
 
-        // 4. Final node is root
         self.root = Some(Box::new(nodes.remove(0)));
 
         println!("Merkle Tree built successfully.");
     }
 
-    // ---------------------------------------------------
-    // SKELETON FUNCTIONS (You will implement them)
-    // ---------------------------------------------------
-
     fn find_root(&self) -> Option<String> {
-        // TODO: return root hash
-        None
+        self.root.as_ref().map(|r| r.hash.clone())
     }
 
-    fn find_proof(&self, _leaf_data: String) -> Vec<String> {
-        // TODO: construct merkle proof (siblings + direction)
-        vec![]
+    fn find_proof(&self, leaf_data: String) -> Vec<String> {
+        let leaf_hash = hash(leaf_data);
+        let idx = self
+            .leaves
+            .iter()
+            .position(|x| *x == leaf_hash)
+            .expect("Leaf not found");
+
+        generate_proof(self.leaves.clone(), idx)
     }
 
-    fn verify(&self, _leaf_data: String, _proof: Vec<String>) -> bool {
-        // TODO: implement verification logic
-        false
+    fn verify(&self, leaf_data: String, proof: Vec<String>) -> bool {
+        let root = self.find_root().unwrap();
+        verify_proof(root, leaf_data, proof, 0)
     }
 }
 
@@ -114,7 +113,92 @@ fn hash<T: AsRef<[u8]>>(data: T) -> String {
 }
 
 // ---------------------------------------------------
-// MAIN (for testing)
+// STANDALONE FUNCTIONS
+// ---------------------------------------------------
+
+// calculating the merkle root
+fn merkle_root(mut hs: Vec<String>) -> String {
+    let mut n = hs.len();
+
+    if n == 0 {
+        return "".to_string();
+    }
+
+    while n > 1 {
+        if n % 2 != 0 {
+            hs.push(hs[n - 1].clone()); // duplicate last
+        }
+
+        let mut i = 0;
+        while i < n {
+            let left = &hs[i];
+            let right = &hs[i + 1];
+            let parent = hash(format!("{}{}", left, right));
+            hs[i / 2] = parent;
+            i += 2;
+        }
+
+        n = (n + 1) / 2;
+    }
+
+    hs[0].clone()
+}
+
+// generate merkle proof
+fn generate_proof(mut hs: Vec<String>, mut idx: usize) -> Vec<String> {
+    let mut n = hs.len();
+    let mut proof = vec![];
+
+    while n > 1 {
+        let k = if idx % 2 == 0 {
+            if idx + 1 < n { idx + 1 } else { idx }
+        } else {
+            idx - 1
+        };
+
+        proof.push(hs[k].clone());
+
+        if n % 2 != 0 {
+            hs.push(hs[n - 1].clone());
+        }
+
+        let mut next = vec![];
+        let mut i = 0;
+
+        while i < n {
+            let parent = hash(format!("{}{}", hs[i], hs[min(i + 1, n - 1)]));
+            next.push(parent);
+            i += 2;
+        }
+
+        hs = next;
+        idx /= 2;
+        n = hs.len();
+    }
+
+    proof
+}
+
+// verify merkle proof
+fn verify_proof(root: String, leaf: String, proof: Vec<String>, mut idx: usize) -> bool {
+    let mut h = hash(leaf);
+
+    for p in proof {
+        let (left, right) = if idx % 2 == 0 {
+            (h.clone(), p)
+        } else {
+            (p, h.clone())
+        };
+
+        h = hash(format!("{}{}", left, right));
+        idx /= 2;
+    }
+
+    h == root
+}
+
+// ---------------------------------------------------
+// MAIN
 // ---------------------------------------------------
 
 fn main() {
@@ -126,7 +210,17 @@ fn main() {
     ];
 
     let mut tree = MerkleTree::new();
-    tree.build(data);
+    tree.build(data.clone());
 
-    println!("Root: {:#?}", tree.root);
+    println!("Root: {:?}", tree.find_root());
+
+    let proof = tree.find_proof("A".to_string());
+    println!("Proof for A: {:?}", proof);
+
+    let ok = verify_proof(tree.find_root().unwrap(), "A".to_string(), proof, 0);
+    println!("Verification: {}", ok);
+
+    // standalone root calc
+    let leaf_hashes: Vec<String> = data.iter().map(|x| hash(x)).collect();
+    println!("Standalone merkle root: {}", merkle_root(leaf_hashes));
 }
